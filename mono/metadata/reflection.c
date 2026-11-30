@@ -1232,14 +1232,18 @@ method_body_object_construct (MonoDomain *domain, MonoClass *unused_class, MonoM
 	if ((method->flags & METHOD_ATTRIBUTE_PINVOKE_IMPL) ||
 		(method->flags & METHOD_ATTRIBUTE_ABSTRACT) ||
 	    (method->iflags & METHOD_IMPL_ATTRIBUTE_INTERNAL_CALL) ||
-	    (image->raw_data && image->raw_data [1] != 'Z') ||
+	    /* RDL v2 method bodies are decrypted on demand; v1/PE stay excluded. */
+	    (image->raw_data && image->raw_data [1] != 'Z' && !(image->is_rgdll && image->rgc)) ||
 	    (method->iflags & METHOD_IMPL_ATTRIBUTE_RUNTIME))
 		return MONO_HANDLE_CAST (MonoReflectionMethodBody, NULL_HANDLE);
 
 	header = mono_method_get_header_checked (method, error);
 	goto_if_nok (error, fail);
 
-	if (!image_is_dynamic (image)) {
+	if (image->rgc) {
+		/* RDL v2: the raw header is ciphertext; use the parsed header. */
+		local_var_sig_token = header->rgc_localsig_token;
+	} else if (!image_is_dynamic (image)) {
 		/* Obtain local vars signature token */
 		method_rva = mono_metadata_decode_row_col (&image->tables [MONO_TABLE_METHOD], mono_metadata_token_index (method->token) - 1, MONO_METHOD_RVA);
 		ptr = mono_image_rva_map (image, method_rva);

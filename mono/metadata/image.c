@@ -24,6 +24,7 @@
 #include "tabledefs.h"
 #include "tokentype.h"
 #include "metadata-internals.h"
+#include "rg-v2.h"
 #include "metadata-update.h"
 #include "profiler-private.h"
 #include "loader.h"
@@ -502,12 +503,15 @@ load_metadata_ptrs (MonoImage *image, MonoCLIImageInfo *iinfo)
 	char *ptr;
 	char* rgCMData = NULL;
 	guint32 rgCMDataSize = 0;
+	char* rgcData = NULL;
+	guint32 rgcDataSize = 0;
 	
 	offset = mono_cli_rva_image_map (image, iinfo->cli_cli_header.ch_metadata.rva);
 	if (offset == INVALID_ADDRESS)
 		return FALSE;
 
 	size = iinfo->cli_cli_header.ch_metadata.size;
+	guint32 metadata_size = size;
 
 	if (offset + size > image->raw_data_len)
 		return FALSE;
@@ -592,6 +596,15 @@ load_metadata_ptrs (MonoImage *image, MonoCLIImageInfo *iinfo)
 			rgCMDataSize = read32(ptr + 4);
 			ptr += 8 + 5;
 		}
+		else if (strncmp(ptr + 8, "#RGC", 4) == 0) {
+			guint32 rgcOffset = read32(ptr);
+			rgcDataSize = read32(ptr + 4);
+			if (rgcOffset <= metadata_size && rgcDataSize <= metadata_size - rgcOffset)
+				rgcData = image->raw_metadata + rgcOffset;
+			else
+				rgcDataSize = 0;
+			ptr += 8 + 4;
+		}
 		//Modified by zx end
 		else {
 			g_message ("Unknown heap type: %s\n", ptr + 8);
@@ -630,6 +643,25 @@ load_metadata_ptrs (MonoImage *image, MonoCLIImageInfo *iinfo)
 	}
 
 	i = ((MonoImageLoader*)image->loader)->load_tables (image);
+
+	// Modified by zx start: RDL v2 crypto manifest
+	if (image->rg_version >= 2 && (!rgcData || rgcDataSize == 0)) {
+		g_warning ("rgdll: RDL v2 image %s has no #RGC stream",
+		           image->name ? image->name : "?");
+		return FALSE;
+	}
+	if (image->rg_version > 2) {
+		g_warning ("rgdll: RGC_E_VER unsupported container version %u in %s",
+		           (unsigned)image->rg_version, image->name ? image->name : "?");
+		return FALSE;
+	}
+	if (i && rgcData && rgcDataSize > 0) {
+		if (!rg_v2_init (image, (const guint8 *)rgcData, rgcDataSize))
+			return FALSE;
+	} else if (!i && rgcData) {
+		return FALSE;
+	}
+	// Modified by zx end
 
 	if (!image->metadata_only) {
 		g_assert (image->heap_guid.data);
@@ -933,6 +965,7 @@ mono_image_init (MonoImage *image)
 	image->is_dynamic_aot_format = TRUE;
 	image->rg_generation = 0;
 	image->rg_version = 0;
+	image->rgc = NULL;
 	image->rg_changed_methods = NULL;
 	image->rg_changed_methods_size = 0;
 	image->rg_ilcode_decrypt_info = NULL;
@@ -2980,6 +3013,13 @@ mono_image_close_except_pools (MonoImage *image)
 
 	if (!mono_loaded_images_remove_image (image))
 		return FALSE;
+
+	// Modified by zx start: release decrypted v2 bodies/strings.
+	// Must run only after the loaded-images refcount says the image is really
+	// going away: mono_image_close() is also called for the transient
+	// reference added by mono_image_open(), while the assembly still holds it.
+	rg_v2_cleanup (image);
+	// Modified by zx end
 
 #ifdef HOST_WIN32
 	if (m_image_is_module_handle (image) && m_image_has_entry_point (image)) {

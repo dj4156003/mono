@@ -23,6 +23,7 @@
 #include "tokentype.h"
 #include "class-internals.h"
 #include "metadata-internals.h"
+#include "rg-v2.h"
 #include "reflection-internals.h"
 #include "metadata-update.h"
 #include "verify-internals.h"
@@ -4928,6 +4929,25 @@ mono_method_get_header_summary (MonoMethod *method, MonoMethodHeaderSummary *sum
 	if (!ptr)
 		return FALSE;
 
+	// Modified by zx start: RDL v2 body is stored as an opaque AEAD blob
+	if (img->rgc && img->raw_data &&
+	    (const guint8 *)ptr >= (const guint8 *)img->raw_data &&
+	    (const guint8 *)ptr < (const guint8 *)img->raw_data + img->raw_data_len) {
+		const guint8 *rgc_plain = NULL;
+		guint32 rgc_size = 0;
+		guint32 body_off = (guint32)((const guint8 *)ptr - (const guint8 *)img->raw_data);
+		if (rg_v2_peek_body (img, body_off, &rgc_plain, &rgc_size)) {
+			ptr = (const char *)rgc_plain;
+		} else if (rg_v2_has_body (img, body_off)) {
+			/* Descriptor exists but the body failed authentication.  Do not
+			 * fall back to parsing ciphertext as IL. */
+			return FALSE;
+		} else {
+			(void)rgc_size;
+		}
+	}
+	// Modified by zx end
+
 	flags = *(const unsigned char *)ptr;
 	format = flags & METHOD_HEADER_FORMAT_MASK;
 
@@ -4997,7 +5017,7 @@ write_to_ptr(uint8_t* ptr, void* value, size_t size) {
 static const unsigned char*
 mono_metadata_decrypt_raw_code(MonoImage* m, const unsigned char* code, unsigned codesize)
 {
-	if (!m->is_rgdll)
+	if (!m->is_rgdll || m->rgc)
 		return code;
 
 	if (m->rg_ilcode_decrypt_info == NULL || m->rg_ilcode_decrypt_info->rg_decrypt_ilcode_mem == NULL)
@@ -5166,6 +5186,7 @@ mono_metadata_parse_mh_full (MonoImage *m, MonoGenericContainer *container, cons
 	int num_clauses = 0;
 	MonoTableInfo *t = &m->tables [MONO_TABLE_STANDALONESIG];
 	guint32 cols [MONO_STAND_ALONE_SIGNATURE_SIZE];
+	gpointer rgc_cookie = NULL;
 
 	error_init (error);
 
@@ -5173,6 +5194,30 @@ mono_metadata_parse_mh_full (MonoImage *m, MonoGenericContainer *container, cons
 		mono_error_set_bad_image (error, m, "Method header with null pointer");
 		return NULL;
 	}
+
+	// Modified by zx start
+	if (m->rgc && m->raw_data &&
+	    (const guint8 *)ptr >= (const guint8 *)m->raw_data &&
+	    (const guint8 *)ptr < (const guint8 *)m->raw_data + m->raw_data_len) {
+		const guint8 *rgc_plain = NULL;
+		guint32 rgc_size = 0;
+		guint32 body_off = (guint32)((const guint8 *)ptr - (const guint8 *)m->raw_data);
+		if (rg_v2_acquire_body (m, body_off, &rgc_plain, &rgc_size, &rgc_cookie)) {
+			ptr = (const char *)rgc_plain;
+			(void)rgc_size;
+			/* format was computed from the ciphertext byte above; the
+			 * decrypted header is authoritative. */
+			flags = *(const unsigned char *)ptr;
+			format = flags & METHOD_HEADER_FORMAT_MASK;
+		} else if (rg_v2_has_body (m, body_off)) {
+			/* A descriptor exists but authentication failed: reject the
+			 * image instead of interpreting ciphertext as IL. */
+			mono_error_set_bad_image (error, m,
+				"RGC_E_TAG method body authentication failed (offset 0x%x)", body_off);
+			return NULL;
+		}
+	}
+	// Modified by zx end
 
 	switch (format) {
 	case METHOD_HEADER_TINY_FORMAT_DECRYPT:
@@ -5185,8 +5230,10 @@ mono_metadata_parse_mh_full (MonoImage *m, MonoGenericContainer *container, cons
 		mh->code_size = flags >> 2;
 		mh->code = (unsigned char*)ptr;
 		// Modified by zx start
-		if (m->is_rgdll && METHOD_HEADER_TINY_FORMAT_DECRYPT == format)
+		if (m->is_rgdll && !m->rgc && METHOD_HEADER_TINY_FORMAT_DECRYPT == format)
 			mono_metadata_decrypt_code(m, mh);
+		mh->rgc_cookie = rgc_cookie;
+		mh->rgc_localsig_token = 0;
 		// Modified by zx end
 		return mh;
 	case METHOD_HEADER_FAT_FORMAT_DECRYPT:
@@ -5221,6 +5268,7 @@ mono_metadata_parse_mh_full (MonoImage *m, MonoGenericContainer *container, cons
 		ptr = (char*)code + code_size;
 		break;
 	default:
+		rg_v2_release_body (rgc_cookie);
 		mono_error_set_bad_image (error, m, "Invalid method header format %d", format);
 		return NULL;
 	}
@@ -5263,6 +5311,10 @@ mono_metadata_parse_mh_full (MonoImage *m, MonoGenericContainer *container, cons
 	mh->max_stack = max_stack;
 	mh->is_transient = TRUE;
 	mh->init_locals = init_locals;
+	// Modified by zx start
+	mh->rgc_cookie = rgc_cookie;
+	mh->rgc_localsig_token = local_var_sig_tok;
+	// Modified by zx end
 	if (clauses) {
 		MonoExceptionClause* clausesp = (MonoExceptionClause*)&mh->locals [mh->num_locals];
 		memcpy (clausesp, clauses, num_clauses * sizeof (MonoExceptionClause));
@@ -5271,12 +5323,13 @@ mono_metadata_parse_mh_full (MonoImage *m, MonoGenericContainer *container, cons
 		mh->num_clauses = num_clauses;
 	}
 	// Modified by zx start
-	if (m->is_rgdll && METHOD_HEADER_FAT_FORMAT_DECRYPT == format)
+	if (m->is_rgdll && !m->rgc && METHOD_HEADER_FAT_FORMAT_DECRYPT == format)
 		mono_metadata_decrypt_code(m, mh);
 	// Modified by zx end
 	return mh;
 fail:
 	g_free (clauses);
+	rg_v2_release_body (rgc_cookie);
 	g_free (mh);
 	return NULL;
 }
@@ -5318,6 +5371,12 @@ mono_metadata_free_mh (MonoMethodHeader *mh)
 	if (mh && mh->is_transient) {
 		for (i = 0; i < mh->num_locals; ++i)
 			mono_metadata_free_type (mh->locals [i]);
+		// Modified by zx start: drop the RDL v2 body reference
+		if (mh->rgc_cookie) {
+			rg_v2_release_body (mh->rgc_cookie);
+			mh->rgc_cookie = NULL;
+		}
+		// Modified by zx end
 		g_free (mh);
 	}
 }

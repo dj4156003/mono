@@ -4147,6 +4147,11 @@ mono_verifier_verify_method_header (MonoImage *image, guint32 offset, MonoError 
 
 	error_init (error);
 
+	// Modified by zx start: RDL v2 bodies are AEAD-authenticated before parse
+	if (image && image->rgc)
+		return TRUE;
+	// Modified by zx end
+
 	if (!mono_verifier_is_enabled_for_image (image))
 		return TRUE;
 

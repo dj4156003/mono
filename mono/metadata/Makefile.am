@@ -250,6 +250,16 @@ common_sources = \
 	exception.h		\
 	exception-internals.h	\
 	external-only.h		\
+	rg-v2.c			\
+	rg-v2.h			\
+	rg/rgcrypto/rgcrypto.c	\
+	rg/rgcrypto/rgcrypto.h	\
+	rg/rgcrypto/rgcrypto_key.c	\
+	rg/rgcrypto/rgcrypto_key_shares.c	\
+	rg/rgcrypto/rgcrypto_sha256.c	\
+	rg/rgcrypto/rgcrypto_sha256.h	\
+	rg/rgcrypto/monocypher.c	\
+	rg/rgcrypto/monocypher.h	\
 	w32file.c		\
 	w32file.h		\
 	w32file-internals.h \

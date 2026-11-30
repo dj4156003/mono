@@ -709,6 +709,11 @@ inflate_generic_header (MonoMethodHeader *header, MonoGenericContext *context, M
 	res->init_locals = header->init_locals;
 
 	res->is_transient = TRUE;
+	// Modified by zx start: keep the RDL v2 body alive for the inflated header
+	res->rgc_cookie = header->rgc_cookie;
+	header->rgc_cookie = NULL;
+	res->rgc_localsig_token = header->rgc_localsig_token;
+	// Modified by zx end
 
 	error_init (error);
 

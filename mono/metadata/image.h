@@ -30,6 +30,8 @@ typedef enum {
 	RGMONO_IMAGE_SUPPORT_DYNAMIC_AOT = 0x08,
 	RGMONO_IMAGE_IS_UPDATED = 0x10,
 	RGMONO_IMAGE_ENABLE_DYNAMIC_AOT = 0x20,
+	/* RDL v2: metadata contains a #RGC crypto manifest. */
+	RGMONO_IMAGE_HAS_RGC = 0x40,
 } RGMonoImageFlag;
 
 MONO_API void          mono_images_init    (void);

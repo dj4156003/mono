@@ -622,6 +622,8 @@ struct _MonoImage {
 	uint8_t*                    rg_changed_methods;
 	guint32                     rg_changed_methods_size;
 	MonoImageILCodeDecryptInfo* rg_ilcode_decrypt_info;
+	/* RDL v2 manifest/cache, owned by rg-v2.c */
+	struct _RGCImage*           rgc;
 	// Modified by zx end
 };
 
@@ -784,6 +786,10 @@ struct _MonoMethodHeader {
 	MonoExceptionClause *clauses;
 	MonoBitSet  *volatile_args;
 	MonoBitSet  *volatile_locals;
+	/* RDL v2: owns a reference on the decrypted body cache entry. */
+	gpointer     rgc_cookie;
+	/* RDL v2: local variable signature token from the decrypted header. */
+	guint32      rgc_localsig_token;
 	MonoType    *locals [MONO_ZERO_LEN_ARRAY];
 };
 
