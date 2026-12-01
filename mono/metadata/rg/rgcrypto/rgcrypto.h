@@ -66,6 +66,17 @@ typedef uint64_t rgc_u64;
 #define RGC_FLAG_SIGNED        0x00000010u
 #define RGC_FLAG_TIERB         0x00000020u
 
+/* Codec / opcode-map selector, carried in the high bytes of #RGC.flags.
+ * Low bits are unchanged, so codec 0 rdl stays wire-compatible. */
+#define RGC_FLAG_CODEC_SHIFT   8
+#define RGC_FLAG_CODEC_MASK    0x000000ffu
+#define RGC_FLAG_KDF_SHIFT     16
+#define RGC_FLAG_KDF_MASK      0x000000ffu
+
+#define RGC_CODEC_PLAIN        0
+#define RGC_CODEC_OPMAP        2
+#define RGC_OPMAP_KDF_V1       1
+
 /* Method descriptor flags */
 #define RGC_METHOD_ENCRYPTED   0x00000001u
 #define RGC_METHOD_SHUFFLED    0x00000002u
@@ -120,6 +131,15 @@ int rgc_derive_body_key(const rgc_u8 asm_key[RGC_KEY_SIZE],
 int rgc_derive_str_key(const rgc_u8 master[RGC_KEY_SIZE],
                        const rgc_u8 salt[RGC_SALT_SIZE],
                        rgc_u8 out[RGC_KEY_SIZE]);
+
+/* Per-rdl master derived from the CI batch secret:
+ *   rdlMaster = HKDF-SHA256(batchSecret,
+ *                           info = "rdl2/rdl-master/v1" || u64le(buildId) || lower(asmName))
+ * The batch secret is never stored in an rdl. */
+int rgc_derive_rdl_master(const rgc_u8 batch_secret[RGC_KEY_SIZE],
+                          rgc_u64 build_id,
+                          const char *assembly_name,
+                          rgc_u8 out[RGC_KEY_SIZE]);
 
 /* ------------------------------------------------------------------ */
 /* AEAD                                                               */

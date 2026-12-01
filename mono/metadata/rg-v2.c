@@ -10,6 +10,7 @@
 
 #include "rg-v2.h"
 #include "rg/rgcrypto/rgcrypto.h"
+#include "rg/rgcrypto/rgcrypto_opmap.h"
 
 #include <string.h>
 
@@ -33,6 +34,10 @@ struct _RGCImage {
 	MonoImage *image;
 	RGCManifest manifest;
 	guint8 asm_key[RGC_KEY_SIZE];
+	guint8 codec;
+	guint8 kdf_version;
+	gboolean has_opmap;
+	guint16 opcode_map[RGC_OPMAP_SIZE];
 	guint64 build_id;
 	guint64 key_id;
 	guint32 flags;
@@ -206,6 +211,15 @@ rg_v2_decrypt_locked(RGCImage *rgc, const RGCMethodDesc *desc, gboolean *ok)
 		return NULL;
 	}
 
+	if (rgc->has_opmap &&
+	    !rgc_opmap_decode_body(plain, desc->body_size, rgc->opcode_map)) {
+		rgc_wipe(plain, desc->body_size);
+		g_free(plain);
+		g_warning("rgdll: RGC_E_OOB failed to decode per-build opcode map in %s (rid %u)",
+		          rgc->image->name ? rgc->image->name : "?", desc->rid);
+		return NULL;
+	}
+
 	e = g_new0(RGBodyEntry, 1);
 	e->offset = desc->body_offset;
 	e->size = desc->body_size;
@@ -303,6 +317,22 @@ rg_v2_init(MonoImage *image, const guint8 *rgc_data, guint32 rgc_size)
 	rc = rgc_derive_asm_key(master, manifest.salt, asm_name, rgc->asm_key);
 	if (rc == RGC_OK)
 		rc = rgc_derive_str_key(master, manifest.salt, str_key);
+
+	rgc->codec = (guint8)((manifest.flags >> RGC_FLAG_CODEC_SHIFT) & RGC_FLAG_CODEC_MASK);
+	rgc->kdf_version = (guint8)((manifest.flags >> RGC_FLAG_KDF_SHIFT) & RGC_FLAG_KDF_MASK);
+	if (rc == RGC_OK && rgc->codec == RGC_CODEC_OPMAP) {
+		if (rgc->kdf_version != RGC_OPMAP_KDF_V1) {
+			rc = RGC_E_VER;
+		} else if (rgc_opmap_build(master, manifest.salt, manifest.build_id,
+		                            NULL, rgc->opcode_map) != RGC_OK) {
+			rc = RGC_E_KEY;
+		} else {
+			rgc->has_opmap = TRUE;
+		}
+	} else if (rc == RGC_OK && rgc->codec != RGC_CODEC_PLAIN) {
+		rc = RGC_E_VER;
+	}
+
 	rgc_wipe(master, sizeof(master));
 	if (rc != RGC_OK) {
 		g_warning("rgdll: RGC_E_KEY key derivation failed in %s",

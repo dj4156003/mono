@@ -174,6 +174,37 @@ int rgc_derive_str_key(const rgc_u8 master[RGC_KEY_SIZE],
 	                       out, RGC_KEY_SIZE);
 }
 
+int rgc_derive_rdl_master(const rgc_u8 batch_secret[RGC_KEY_SIZE],
+                          rgc_u64 build_id,
+                          const char *assembly_name,
+                          rgc_u8 out[RGC_KEY_SIZE])
+{
+	static const char prefix[] = "rdl2/rdl-master/v1";
+	rgc_u8 info[256];
+	size_t n = 0, len;
+
+	if (!batch_secret || !assembly_name || !out)
+		return RGC_E_ARG;
+
+	memcpy(info, prefix, sizeof(prefix) - 1);
+	n = sizeof(prefix) - 1;
+	wr64(info + n, build_id);
+	n += 8;
+
+	len = strlen(assembly_name);
+	if (len > sizeof(info) - n)
+		return RGC_E_ARG;
+	for (size_t i = 0; i < len; i++) {
+		char c = assembly_name[i];
+		if (c >= 'A' && c <= 'Z')
+			c = (char)(c - 'A' + 'a');
+		info[n++] = (rgc_u8)c;
+	}
+
+	return rgc_hkdf_sha256(NULL, 0, batch_secret, RGC_KEY_SIZE,
+	                       info, n, out, RGC_KEY_SIZE);
+}
+
 /* ------------------------------------------------------------------ */
 /* AEAD                                                               */
 /* ------------------------------------------------------------------ */

@@ -258,6 +258,8 @@ common_sources = \
 	rg/rgcrypto/rgcrypto_key_shares.c	\
 	rg/rgcrypto/rgcrypto_sha256.c	\
 	rg/rgcrypto/rgcrypto_sha256.h	\
+	rg/rgcrypto/rgcrypto_opmap.c	\
+	rg/rgcrypto/rgcrypto_opmap.h	\
 	rg/rgcrypto/monocypher.c	\
 	rg/rgcrypto/monocypher.h	\
 	w32file.c		\

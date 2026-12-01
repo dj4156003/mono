@@ -30,6 +30,8 @@
     <ClCompile Include="$(MonoSourceLocation)\mono\metadata\rg\rgcrypto\rgcrypto_key.c" />
     <ClCompile Include="$(MonoSourceLocation)\mono\metadata\rg\rgcrypto\rgcrypto_key_shares.c" />
     <ClCompile Include="$(MonoSourceLocation)\mono\metadata\rg\rgcrypto\rgcrypto_sha256.c" />
+    <ClCompile Include="$(MonoSourceLocation)\mono\metadata\rg\rgcrypto\rgcrypto_opmap.c" />
+    <ClInclude Include="$(MonoSourceLocation)\mono\metadata\rg\rgcrypto\rgcrypto_opmap.h" />
     <ClCompile Include="$(MonoSourceLocation)\mono\metadata\rg\rgcrypto\monocypher.c" />
     <ClCompile Include="$(MonoSourceLocation)\mono\metadata\class-setup-vtable.c" />
     <ClCompile Include="$(MonoSourceLocation)\mono\metadata\cominterop.c" />
