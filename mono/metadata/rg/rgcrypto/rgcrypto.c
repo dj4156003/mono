@@ -301,7 +301,9 @@ int rgc_wrap_master(const rgc_u8 master[RGC_KEY_SIZE],
 	if (!master || !blob)
 		return RGC_E_ARG;
 
-	rgc_app_key(app);
+	rc = rgc_app_key(key_id, app);
+	if (rc != RGC_OK)
+		return rc;
 	rgc_keyblob_nonce(build_id, nonce);
 	rgc_keyblob_aad(key_id, build_id, aad);
 	rc = rgc_aead_seal(app, nonce, aad, sizeof(aad), master, RGC_KEY_SIZE,
@@ -322,7 +324,9 @@ int rgc_unwrap_master(const rgc_u8 blob[RGC_KEYBLOB_SIZE],
 	if (!blob || !master)
 		return RGC_E_ARG;
 
-	rgc_app_key(app);
+	rc = rgc_app_key(key_id, app);
+	if (rc != RGC_OK)
+		return rc;
 	rgc_keyblob_nonce(build_id, nonce);
 	rgc_keyblob_aad(key_id, build_id, aad);
 	rc = rgc_aead_open(app, nonce, aad, sizeof(aad), blob, RGC_KEY_SIZE,
@@ -371,7 +375,7 @@ int rgc_verify(const rgc_u8 pub[RGC_SIGN_PUB_SIZE],
 /* Manifest                                                           */
 /* ------------------------------------------------------------------ */
 
-#define RGC_HEADER_FIXED (4 + 2 + 2 + 4 + 8 + 8 + 2 + 2 + 16 + 4)
+#define RGC_HEADER_FIXED (4 + 2 + 2 + 4 + 8 + 8 + 8 + 2 + 2 + 16 + 4)
 #define RGC_TRAILER_FIXED (4 + 16 + 4 + 64)
 
 size_t rgc_manifest_size(rgc_u16 key_blob_len, rgc_u32 method_count)
@@ -392,6 +396,7 @@ static int desc_cmp(const void *a, const void *b)
 }
 
 int rgc_manifest_build(rgc_u64 build_id, rgc_u64 key_id,
+                       rgc_u64 sign_key_id,
                        rgc_u16 wrap_alg,
                        const rgc_u8 *key_blob, rgc_u16 key_blob_len,
                        const rgc_u8 salt[RGC_SALT_SIZE],
@@ -422,6 +427,7 @@ int rgc_manifest_build(rgc_u64 build_id, rgc_u64 key_id,
 	wr32(buf + p, flags); p += 4;
 	wr64(buf + p, build_id); p += 8;
 	wr64(buf + p, key_id); p += 8;
+	wr64(buf + p, sign_key_id); p += 8;
 	wr16(buf + p, wrap_alg); p += 2;
 	wr16(buf + p, key_blob_len); p += 2;
 	memcpy(buf + p, salt, RGC_SALT_SIZE); p += RGC_SALT_SIZE;
@@ -489,6 +495,7 @@ int rgc_manifest_parse(const rgc_u8 *data, size_t size, RGCManifest *out)
 	out->flags = rd32(data + p); p += 4;
 	out->build_id = rd64(data + p); p += 8;
 	out->key_id = rd64(data + p); p += 8;
+	out->sign_key_id = rd64(data + p); p += 8;
 	out->wrap_alg = rd16(data + p); p += 2;
 	out->key_blob_len = rd16(data + p); p += 2;
 	if (out->key_blob_len > 64)
@@ -852,13 +859,13 @@ int rgc_selftest(void)
 
 	/* --- key wrap --- */
 	rgc_random(master, sizeof(master));
-	CHECK(rgc_wrap_master(master, 0x1122334455667788ull, 42, blob) == RGC_OK,
+	CHECK(rgc_wrap_master(master, 0x1122334455667788ull, 1, blob) == RGC_OK,
 	      "wrap master");
-	CHECK(rgc_unwrap_master(blob, 0x1122334455667788ull, 42, master2) == RGC_OK,
+	CHECK(rgc_unwrap_master(blob, 0x1122334455667788ull, 1, master2) == RGC_OK,
 	      "unwrap master");
 	CHECK(memcmp(master, master2, sizeof(master)) == 0, "master round-trip");
 	blob[3] ^= 1;
-	CHECK(rgc_unwrap_master(blob, 0x1122334455667788ull, 42, master2) == RGC_E_TAG,
+	CHECK(rgc_unwrap_master(blob, 0x1122334455667788ull, 1, master2) == RGC_E_TAG,
 	      "unwrap rejects tampering");
 
 	/* --- manifest --- */
@@ -873,7 +880,7 @@ int rgc_selftest(void)
 	desc.body_size = 32;
 	desc.flags = RGC_METHOD_ENCRYPTED;
 	memcpy(desc.tag, "0123456789abcdef", 16);
-	CHECK(rgc_manifest_build(1234, 99, RGC_WRAP_APPKEY, blob, RGC_KEYBLOB_SIZE,
+	CHECK(rgc_manifest_build(1234, 1, 1, RGC_WRAP_APPKEY, blob, RGC_KEYBLOB_SIZE,
 	                         (const rgc_u8 *)"0123456789abcdef",
 	                         RGC_FLAG_BODIES | RGC_FLAG_SIGNED,
 	                         &desc, 1, 0, desc.tag, secret,

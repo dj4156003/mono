@@ -276,10 +276,17 @@ rg_v2_init(MonoImage *image, const guint8 *rgc_data, guint32 rgc_size)
 		return FALSE;
 	}
 
-	rc = rgc_manifest_verify(&manifest, rgc_builtin_sign_pub());
+	const rgc_u8 *sign_pub = rgc_sign_pub(manifest.sign_key_id);
+	if (!sign_pub) {
+		g_warning("rgdll: unknown signing key generation %" G_GUINT64_FORMAT " in %s",
+		          manifest.sign_key_id, image->name ? image->name : "?");
+		return FALSE;
+	}
+	rc = rgc_manifest_verify(&manifest, sign_pub);
 	if (rc != RGC_OK) {
-		g_warning("rgdll: RGC_E_SIG #RGC signature verification failed in %s (build %" G_GUINT64_FORMAT ", key %" G_GUINT64_FORMAT ")",
-		          image->name ? image->name : "?", manifest.build_id, manifest.key_id);
+		g_warning("rgdll: RGC_E_SIG #RGC signature verification failed in %s (build %" G_GUINT64_FORMAT ", key %" G_GUINT64_FORMAT ", signKey %" G_GUINT64_FORMAT ")",
+		          image->name ? image->name : "?", manifest.build_id, manifest.key_id,
+		          manifest.sign_key_id);
 		return FALSE;
 	}
 

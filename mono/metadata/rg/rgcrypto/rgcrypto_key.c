@@ -49,7 +49,8 @@ static const rgc_u8 rgc_app_share3[32] = {
 	0x71, 0xec, 0xab, 0xf9, 0xce, 0xdf, 0xcf, 0xd9,
 };
 
-void rgc_app_key(rgc_u8 out[RGC_KEY_SIZE])
+static void
+rgc_app_key_v1(rgc_u8 out[RGC_KEY_SIZE])
 {
 	int i;
 	for (i = 0; i < RGC_KEY_SIZE; i++)
@@ -59,16 +60,86 @@ void rgc_app_key(rgc_u8 out[RGC_KEY_SIZE])
 		                  rgc_app_share6[i] ^ rgc_app_share7[i]);
 }
 
-/* Built-in EdDSA public key used to verify #RGC.  The private key lives only
- * on the build machine (CI secret) and is never shipped. */
-static const rgc_u8 rgc_builtin_pub[32] = {
+/* Keyring.  Add a new generation here (and the matching public key to the
+ * runtime's sign_pub table) to rotate appKey.  key_id is carried in #RGC,
+ * so old rdl keep using their old entry. */
+typedef struct {
+	rgc_u64 id;
+	void (*fn)(rgc_u8 out[RGC_KEY_SIZE]);
+} RGCAppKeyEntry;
+
+/* Development generation 2.  Replace with a production-generated key before
+ * shipping; keep generation 1 so existing rdl remain readable. */
+static const rgc_u8 rgc_app_key_v2_data[RGC_KEY_SIZE] = {
+	0xc4, 0x71, 0xd7, 0x58, 0xe3, 0x88, 0xc0, 0x87,
+	0x14, 0x0a, 0x3b, 0x12, 0xc1, 0xf6, 0xb9, 0x87,
+	0x87, 0x74, 0xfd, 0x66, 0x45, 0x9a, 0xb8, 0xeb,
+	0xcf, 0x09, 0x09, 0xb0, 0x75, 0x9d, 0x7f, 0x30,
+};
+
+static void
+rgc_app_key_v2(rgc_u8 out[RGC_KEY_SIZE])
+{
+	memcpy(out, rgc_app_key_v2_data, RGC_KEY_SIZE);
+}
+
+static const RGCAppKeyEntry rgc_app_keys[] = {
+	{ 1, rgc_app_key_v1 },
+	{ 2, rgc_app_key_v2 },
+};
+
+int
+rgc_app_key(rgc_u64 key_id, rgc_u8 out[RGC_KEY_SIZE])
+{
+	if (!out)
+		return RGC_E_ARG;
+	for (size_t i = 0; i < sizeof(rgc_app_keys) / sizeof(rgc_app_keys[0]); i++) {
+		if (rgc_app_keys[i].id == key_id) {
+			rgc_app_keys[i].fn(out);
+			return RGC_OK;
+		}
+	}
+	return RGC_E_KEY;
+}
+
+/* Built-in EdDSA public keys used to verify #RGC.  Private keys live only in
+ * RGILTool's tool-side key store and are never compiled into mono. */
+static const rgc_u8 rgc_sign_pub_v1[32] = {
 	0x07, 0xce, 0x64, 0x9b, 0xac, 0xb9, 0xd1, 0x8b,
 	0x2a, 0x91, 0x94, 0x45, 0x0e, 0x1a, 0x1e, 0xa4,
 	0xbc, 0xc8, 0x70, 0x9a, 0x09, 0xbd, 0xc2, 0xe8,
 	0xb6, 0xf3, 0xba, 0x1b, 0x4d, 0xd7, 0xa9, 0x28,
 };
 
-const rgc_u8 *rgc_builtin_sign_pub(void)
+typedef struct {
+	rgc_u64 id;
+	const rgc_u8 *pub;
+} RGCSignPubEntry;
+
+static const rgc_u8 rgc_sign_pub_v2[32] = {
+	0x96, 0x0e, 0xff, 0x6c, 0xae, 0xc0, 0x25, 0x42,
+	0x95, 0x74, 0x6a, 0x50, 0x23, 0x5e, 0x10, 0x05,
+	0xc0, 0xd5, 0xbe, 0x2d, 0x55, 0x00, 0xa6, 0x3c,
+	0xf3, 0xda, 0x80, 0x73, 0x1f, 0xdc, 0xea, 0x51,
+};
+
+static const RGCSignPubEntry rgc_sign_pubs[] = {
+	{ 1, rgc_sign_pub_v1 },
+	{ 2, rgc_sign_pub_v2 },
+};
+
+const rgc_u8 *
+rgc_sign_pub(rgc_u64 sign_key_id)
 {
-	return rgc_builtin_pub;
+	for (size_t i = 0; i < sizeof(rgc_sign_pubs) / sizeof(rgc_sign_pubs[0]); i++) {
+		if (rgc_sign_pubs[i].id == sign_key_id)
+			return rgc_sign_pubs[i].pub;
+	}
+	return NULL;
+}
+
+const rgc_u8 *
+rgc_builtin_sign_pub(void)
+{
+	return rgc_sign_pub(1);
 }

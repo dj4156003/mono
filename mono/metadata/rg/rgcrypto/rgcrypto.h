@@ -178,7 +178,8 @@ void rgc_keyblob_aad(rgc_u64 key_id, rgc_u64 build_id, rgc_u8 aad[16]);
 /* ------------------------------------------------------------------ */
 
 /* Rebuild the static app key from its XOR shares. */
-void rgc_app_key(rgc_u8 out[RGC_KEY_SIZE]);
+/* Looks up an app key generation. Returns RGC_E_KEY when key_id is unknown. */
+int rgc_app_key(rgc_u64 key_id, rgc_u8 out[RGC_KEY_SIZE]);
 
 /* keyBlob = AEAD(appKey, buildId||0, keyId||buildId, master) (48 bytes) */
 int rgc_wrap_master(const rgc_u8 master[RGC_KEY_SIZE],
@@ -204,7 +205,10 @@ int rgc_verify(const rgc_u8 pub[RGC_SIGN_PUB_SIZE],
                const rgc_u8 *msg, size_t msg_len,
                const rgc_u8 sig[RGC_SIGN_SIZE]);
 
-/* Public key embedded in the runtime (and used by the tool by default). */
+/* Looks up a signing public key generation. NULL when sign_key_id is unknown. */
+const rgc_u8 *rgc_sign_pub(rgc_u64 sign_key_id);
+
+/* Backward-compatible alias for the default (generation 1) public key. */
 const rgc_u8 *rgc_builtin_sign_pub(void);
 
 /* ------------------------------------------------------------------ */
@@ -218,7 +222,8 @@ const rgc_u8 *rgc_builtin_sign_pub(void);
  *   u16    min_reader;            2
  *   u32    flags;
  *   u64    build_id;
- *   u64    key_id;
+ *   u64    key_id;          appKey generation
+ *   u64    sign_key_id;     signing key generation
  *   u16    wrap_alg;
  *   u16    key_blob_len;
  *   u8     salt[16];
@@ -253,6 +258,7 @@ typedef struct {
 	rgc_u32 flags;
 	rgc_u64 build_id;
 	rgc_u64 key_id;
+	rgc_u64 sign_key_id;
 	rgc_u16 wrap_alg;
 	rgc_u16 key_blob_len;
 	rgc_u8  salt[RGC_SALT_SIZE];
@@ -290,6 +296,7 @@ const rgc_u8 *rgc_manifest_method_ptr(const RGCManifest *m, rgc_u32 index);
  * body_offset; the caller keeps ownership of the input array.
  * On success *out is malloc'ed and must be released with rgc_free(). */
 int rgc_manifest_build(rgc_u64 build_id, rgc_u64 key_id,
+                       rgc_u64 sign_key_id,
                        rgc_u16 wrap_alg,
                        const rgc_u8 *key_blob, rgc_u16 key_blob_len,
                        const rgc_u8 salt[RGC_SALT_SIZE],
