@@ -493,6 +493,8 @@ mono_metadata_module_mvid (MonoImage *image)
 	return (const guint8*) mono_metadata_guid_heap (image, module_cols [MONO_MODULE_MVID]);
 }
 
+static gboolean load_tables (MonoImage *image);
+
 static gboolean
 load_metadata_ptrs (MonoImage *image, MonoCLIImageInfo *iinfo)
 {
@@ -656,6 +658,13 @@ load_metadata_ptrs (MonoImage *image, MonoCLIImageInfo *iinfo)
 		return FALSE;
 	}
 	if (i && rgcData && rgcDataSize > 0) {
+		/* rg_v2_init derives the per-assembly body key from the ASSEMBLY
+		 * table name.  load_tables() used to run after this block, so the
+		 * table bases were still NULL here and rg_v2_asm_name() fell back to
+		 * image->name ("data-0x...").  Every rdl then got the wrong asm key;
+		 * AOT-missed methods failed with RGC_E_TAG.  Load the tables first. */
+		if (!load_tables (image))
+			return FALSE;
 		if (!rg_v2_init (image, (const guint8 *)rgcData, rgcDataSize))
 			return FALSE;
 	} else if (!i && rgcData) {
@@ -761,6 +770,10 @@ mono_image_load_metadata (MonoImage *image, MonoCLIImageInfo *iinfo)
 {
 	if (!load_metadata_ptrs (image, iinfo))
 		return FALSE;
+
+	/* rdl images already loaded the tables before rg_v2_init. */
+	if (image->tables_base)
+		return TRUE;
 
 	return load_tables (image);
 }
