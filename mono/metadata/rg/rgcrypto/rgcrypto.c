@@ -406,10 +406,12 @@ int rgc_verify(const rgc_u8 pub[RGC_SIGN_PUB_SIZE],
 #define RGC_HEADER_FIXED (4 + 2 + 2 + 4 + 8 + 8 + 8 + 2 + 2 + 16 + 4)
 #define RGC_TRAILER_FIXED (4 + 16 + 4 + 64)
 
-size_t rgc_manifest_size(rgc_u16 key_blob_len, rgc_u32 method_count)
+size_t rgc_manifest_size(rgc_u16 key_blob_len, rgc_u32 method_count,
+                         int has_metadata)
 {
 	return (size_t)RGC_HEADER_FIXED + key_blob_len +
-	       (size_t)method_count * RGC_METHOD_DESC_SIZE + RGC_TRAILER_FIXED;
+	       (size_t)method_count * RGC_METHOD_DESC_SIZE + RGC_TRAILER_FIXED +
+	       (has_metadata ? RGC_TAG_SIZE : 0);
 }
 
 static int desc_cmp(const void *a, const void *b)
@@ -432,6 +434,7 @@ int rgc_manifest_build(rgc_u64 build_id, rgc_u64 key_id,
                        const RGCMethodDesc *methods, rgc_u32 method_count,
                        rgc_u32 string_heap_size,
                        const rgc_u8 string_heap_tag[RGC_TAG_SIZE],
+                       const rgc_u8 metadata_tag[RGC_TAG_SIZE],
                        const rgc_u8 sign_secret[RGC_SIGN_SECRET_SIZE],
                        rgc_u8 **out, size_t *out_size)
 {
@@ -440,11 +443,13 @@ int rgc_manifest_build(rgc_u64 build_id, rgc_u64 key_id,
 	RGCMethodDesc *sorted = NULL;
 
 	if (!out || !out_size || !salt || !string_heap_tag ||
+	    ((flags & RGC_FLAG_METADATA) && !metadata_tag) ||
 	    (!key_blob && key_blob_len) || (!methods && method_count) ||
 	    key_blob_len > 64)
 		return RGC_E_ARG;
 
-	size = rgc_manifest_size(key_blob_len, method_count);
+	size = rgc_manifest_size(key_blob_len, method_count,
+	                         (flags & RGC_FLAG_METADATA) != 0);
 	buf = (rgc_u8 *)malloc(size);
 	if (!buf)
 		return RGC_E_NOMEM;
@@ -485,6 +490,10 @@ int rgc_manifest_build(rgc_u64 build_id, rgc_u64 key_id,
 
 	wr32(buf + p, string_heap_size); p += 4;
 	memcpy(buf + p, string_heap_tag, RGC_TAG_SIZE); p += RGC_TAG_SIZE;
+	if (flags & RGC_FLAG_METADATA) {
+		memcpy(buf + p, metadata_tag, RGC_TAG_SIZE);
+		p += RGC_TAG_SIZE;
+	}
 	wr32(buf + p, RGC_SIGN_SIZE); p += 4;
 
 	if (p + RGC_SIGN_SIZE != size) {
@@ -567,6 +576,12 @@ int rgc_manifest_parse(const rgc_u8 *data, size_t size, RGCManifest *out)
 
 	out->string_heap_size = rd32(data + p); p += 4;
 	memcpy(out->string_heap_tag, data + p, RGC_TAG_SIZE); p += RGC_TAG_SIZE;
+	if (out->flags & RGC_FLAG_METADATA) {
+		if (p + RGC_TAG_SIZE > size)
+			return RGC_E_OOB;
+		memcpy(out->metadata_tag, data + p, RGC_TAG_SIZE);
+		p += RGC_TAG_SIZE;
+	}
 	out->sig_len = rd32(data + p); p += 4;
 
 	if (out->sig_len != RGC_SIGN_SIZE)
@@ -1051,9 +1066,9 @@ int rgc_selftest(void)
 	CHECK(rgc_manifest_build(1234, 1, 1, RGC_WRAP_APPKEY, blob, RGC_KEYBLOB_SIZE,
 	                         (const rgc_u8 *)"0123456789abcdef",
 	                         RGC_FLAG_BODIES | RGC_FLAG_SIGNED,
-	                         &desc, 1, 0, desc.tag, secret,
+	                         &desc, 1, 0, desc.tag, NULL, secret,
 	                         &manifest, &manifest_size) == RGC_OK, "build manifest");
-	CHECK(manifest_size == rgc_manifest_size(RGC_KEYBLOB_SIZE, 1), "manifest size");
+	CHECK(manifest_size == rgc_manifest_size(RGC_KEYBLOB_SIZE, 1, 0), "manifest size");
 	CHECK(rgc_manifest_parse(manifest, manifest_size, &parsed) == RGC_OK, "parse manifest");
 	CHECK(rgc_manifest_verify(&parsed, pub) == RGC_OK, "verify manifest");
 	CHECK(rgc_manifest_find_method(&parsed, 0x2000, &found, &idx) == 1, "find method");

@@ -428,6 +428,9 @@ struct _MonoImage {
 	 * streams; raw_metadata points into this buffer when non-NULL. */
 	guint8              *rgc_metadata_plain;
 	guint32              rgc_metadata_plain_size;
+	/* #RGC pointer/size for the post-load rg_v2_init() call. */
+	guint8              *rgc_manifest_data;
+	guint32              rgc_manifest_size;
 			    
 	MonoStreamHeader     heap_strings;
 	MonoStreamHeader     heap_us;

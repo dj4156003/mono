@@ -274,6 +274,7 @@ typedef struct {
 	const rgc_u8 *methods;        /* points at first MethodDesc */
 	rgc_u32 string_heap_size;
 	rgc_u8  string_heap_tag[RGC_TAG_SIZE];
+	rgc_u8  metadata_tag[RGC_TAG_SIZE]; /* valid when RGC_FLAG_METADATA */
 	rgc_u32 sig_len;
 	const rgc_u8 *signature;
 
@@ -311,6 +312,7 @@ int rgc_manifest_build(rgc_u64 build_id, rgc_u64 key_id,
                        const RGCMethodDesc *methods, rgc_u32 method_count,
                        rgc_u32 string_heap_size,
                        const rgc_u8 string_heap_tag[RGC_TAG_SIZE],
+                       const rgc_u8 metadata_tag[RGC_TAG_SIZE],
                        const rgc_u8 sign_secret[RGC_SIGN_SECRET_SIZE],
                        rgc_u8 **out, size_t *out_size);
 
@@ -318,7 +320,8 @@ void rgc_free(void *ptr);
 
 /* Size of the manifest for the given parameters (used to reserve space in
  * the metadata stream before the final bytes are known). */
-size_t rgc_manifest_size(rgc_u16 key_blob_len, rgc_u32 method_count);
+size_t rgc_manifest_size(rgc_u16 key_blob_len, rgc_u32 method_count,
+                         int has_metadata);
 
 /* ------------------------------------------------------------------ */
 /* Method body / string heap helpers                                  */

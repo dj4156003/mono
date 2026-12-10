@@ -381,11 +381,17 @@ rg_v2_prepare_metadata(MonoImage *image, guint32 metadata_size,
 	}
 	memcpy(copy, orig, metadata_size);
 
+	if (memcmp(manifest.metadata_tag, rgt_data, RGC_TAG_SIZE) != 0) {
+		rgc_wipe(metadata_key, sizeof(metadata_key));
+		g_warning("rgdll: #RGT tag does not match signed #RGC tag in %s",
+		          image->name ? image->name : "?");
+		return FALSE;
+	}
 	rc = rgc_decrypt_metadata(metadata_key, manifest.build_id,
 	                          copy + table_off, image->heap_tables.size,
 	                          copy + strings_off, image->heap_strings.size,
 	                          copy + blob_off, image->heap_blob.size,
-	                          rgt_data);
+	                          manifest.metadata_tag);
 	rgc_wipe(metadata_key, sizeof(metadata_key));
 	if (rc != RGC_OK) {
 		g_warning("rgdll: RGC_E_TAG metadata authentication failed in %s",

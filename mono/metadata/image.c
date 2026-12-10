@@ -697,8 +697,10 @@ load_metadata_ptrs (MonoImage *image, MonoCLIImageInfo *iinfo)
 		image->heap_strings.size -= pad;
 	}
 
-	// Metadata is now plaintext; load the table representation exactly once.
-	i = load_tables (image);
+	// Mono's original loader hook.  The PE implementation is a no-op; the
+	// actual metadata table parser runs in mono_image_load_metadata() after
+	// this function returns.  Keep this call unchanged.
+	i = ((MonoImageLoader*)image->loader)->load_tables (image);
 
 	// Modified by zx start: RDL v2 crypto manifest
 	if (image->rg_version >= 2 && (!rgcData || rgcDataSize == 0)) {
@@ -712,10 +714,11 @@ load_metadata_ptrs (MonoImage *image, MonoCLIImageInfo *iinfo)
 		return FALSE;
 	}
 	if (i && rgcData && rgcDataSize > 0) {
-		/* rg_v2_init derives the per-assembly body key from the ASSEMBLY
-		 * table name, which is available now that load_tables() has run. */
-		if (!rg_v2_init (image, (const guint8 *)rgcData, rgcDataSize))
-			return FALSE;
+		/* Defer rg_v2_init() until mono_image_load_metadata() has run the
+		 * real table parser: rg_v2_init derives the assembly key from the
+		 * ASSEMBLY table. */
+		image->rgc_manifest_data = (guint8 *)rgcData;
+		image->rgc_manifest_size = rgcDataSize;
 	} else if (!i && rgcData) {
 		return FALSE;
 	}
@@ -817,9 +820,23 @@ load_tables (MonoImage *image)
 gboolean
 mono_image_load_metadata (MonoImage *image, MonoCLIImageInfo *iinfo)
 {
-	/* load_metadata_ptrs() decrypts metadata, then loads the tables exactly
-	 * once.  There is no need for a second load or a tables_base guard here. */
-	return load_metadata_ptrs (image, iinfo);
+	if (!load_metadata_ptrs (image, iinfo))
+		return FALSE;
+
+	/* Preserve Mono's original contract: the loader hook may have loaded
+	 * tables, otherwise the standard table parser does it here. */
+	if (!image->tables_base) {
+		if (!load_tables (image))
+			return FALSE;
+	}
+
+	/* RDL v2 metadata decryption is already done; now the ASSEMBLY table is
+	 * available for rg_v2_init()'s per-assembly key derivation. */
+	if (image->rgc_manifest_data && image->rgc_manifest_size > 0 &&
+	    !rg_v2_init (image, image->rgc_manifest_data, image->rgc_manifest_size))
+		return FALSE;
+
+	return TRUE;
 }
 
 void
