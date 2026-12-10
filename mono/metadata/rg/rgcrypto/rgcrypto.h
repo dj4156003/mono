@@ -65,6 +65,7 @@ typedef uint64_t rgc_u64;
 #define RGC_FLAG_BLOCK_SHUFFLE 0x00000008u
 #define RGC_FLAG_SIGNED        0x00000010u
 #define RGC_FLAG_TIERB         0x00000020u
+#define RGC_FLAG_METADATA      0x00000040u  /* metadata AEAD + #RGT tag */
 
 /* Codec / opcode-map selector, carried in the high bytes of #RGC.flags.
  * Low bits are unchanged, so codec 0 rdl stays wire-compatible. */
@@ -131,6 +132,12 @@ int rgc_derive_body_key(const rgc_u8 asm_key[RGC_KEY_SIZE],
 int rgc_derive_str_key(const rgc_u8 master[RGC_KEY_SIZE],
                        const rgc_u8 salt[RGC_SALT_SIZE],
                        rgc_u8 out[RGC_KEY_SIZE]);
+
+/* metadataKey = HKDF(master, salt, "rdl2/metadata")
+ * Used for the RDL metadata stream payloads (#~/#-, #Strings, #Blob). */
+int rgc_derive_metadata_key(const rgc_u8 master[RGC_KEY_SIZE],
+                            const rgc_u8 salt[RGC_SALT_SIZE],
+                            rgc_u8 out[RGC_KEY_SIZE]);
 
 /* Per-rdl master derived from the CI batch secret:
  *   rdlMaster = HKDF-SHA256(batchSecret,
@@ -335,6 +342,41 @@ int rgc_decrypt_string_heap(const rgc_u8 str_key[RGC_KEY_SIZE],
                             const rgc_u8 *cipher, rgc_u32 plain_size,
                             const rgc_u8 tag[RGC_TAG_SIZE],
                             rgc_u8 *plain);
+
+/* ------------------------------------------------------------------ */
+/* Metadata stream encryption                                         */
+/* ------------------------------------------------------------------ */
+/*
+ * The metadata table stream (#~ or #-), #Strings and #Blob are encrypted
+ * together as one AEAD message.  Stream headers and #RGC stay clear so the
+ * runtime can locate #RGC/#RGT and bootstrap the key; the three payloads are
+ * concatenated in this exact order for encryption:
+ *
+ *   table[table_size] || strings[strings_size] || blob[blob_size]
+ *
+ * Ciphertext is the same total length and is scattered back into the same
+ * three buffers.  The 16-byte tag is stored in the clear #RGT stream.
+ */
+#define RGC_METADATA_AAD_SIZE 24
+
+void rgc_metadata_nonce(rgc_u64 build_id, rgc_u8 nonce[RGC_NONCE_SIZE]);
+void rgc_metadata_aad(rgc_u64 build_id, rgc_u32 table_size,
+                      rgc_u32 strings_size, rgc_u32 blob_size,
+                      rgc_u8 aad[RGC_METADATA_AAD_SIZE]);
+
+int rgc_encrypt_metadata(const rgc_u8 metadata_key[RGC_KEY_SIZE],
+                         rgc_u64 build_id,
+                         rgc_u8 *table, rgc_u32 table_size,
+                         rgc_u8 *strings, rgc_u32 strings_size,
+                         rgc_u8 *blob, rgc_u32 blob_size,
+                         rgc_u8 tag[RGC_TAG_SIZE]);
+
+int rgc_decrypt_metadata(const rgc_u8 metadata_key[RGC_KEY_SIZE],
+                         rgc_u64 build_id,
+                         rgc_u8 *table, rgc_u32 table_size,
+                         rgc_u8 *strings, rgc_u32 strings_size,
+                         rgc_u8 *blob, rgc_u32 blob_size,
+                         const rgc_u8 tag[RGC_TAG_SIZE]);
 
 /* ------------------------------------------------------------------ */
 /* Deterministic shuffle (per-build, derived from master)             */

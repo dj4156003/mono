@@ -174,6 +174,16 @@ int rgc_derive_str_key(const rgc_u8 master[RGC_KEY_SIZE],
 	                       out, RGC_KEY_SIZE);
 }
 
+int rgc_derive_metadata_key(const rgc_u8 master[RGC_KEY_SIZE],
+                            const rgc_u8 salt[RGC_SALT_SIZE],
+                            rgc_u8 out[RGC_KEY_SIZE])
+{
+	static const char info[] = "rdl2/metadata";
+	return rgc_hkdf_sha256(salt, RGC_SALT_SIZE, master, RGC_KEY_SIZE,
+	                       (const rgc_u8 *)info, sizeof(info) - 1,
+	                       out, RGC_KEY_SIZE);
+}
+
 int rgc_derive_rdl_master(const rgc_u8 batch_secret[RGC_KEY_SIZE],
                           rgc_u64 build_id,
                           const char *assembly_name,
@@ -271,6 +281,24 @@ void rgc_string_aad(rgc_u32 plain_size, rgc_u64 build_id, rgc_u8 aad[12])
 {
 	wr32(aad, plain_size);
 	wr64(aad + 4, build_id);
+}
+
+void rgc_metadata_nonce(rgc_u64 build_id, rgc_u8 nonce[RGC_NONCE_SIZE])
+{
+	wr32(nonce, (rgc_u32)build_id);
+	wr32(nonce + 4, (rgc_u32)(build_id >> 32));
+	wr32(nonce + 8, 0x4154454du); /* "META" little endian */
+}
+
+void rgc_metadata_aad(rgc_u64 build_id, rgc_u32 table_size,
+                      rgc_u32 strings_size, rgc_u32 blob_size,
+                      rgc_u8 aad[RGC_METADATA_AAD_SIZE])
+{
+	wr64(aad, build_id);
+	wr32(aad + 8, table_size);
+	wr32(aad + 12, strings_size);
+	wr32(aad + 16, blob_size);
+	memset(aad + 20, 0, RGC_METADATA_AAD_SIZE - 20);
 }
 
 void rgc_keyblob_nonce(rgc_u64 build_id, rgc_u8 nonce[RGC_NONCE_SIZE])
@@ -675,6 +703,146 @@ int rgc_decrypt_string_heap(const rgc_u8 str_key[RGC_KEY_SIZE],
 }
 
 /* ------------------------------------------------------------------ */
+/* Metadata stream encryption                                         */
+/* ------------------------------------------------------------------ */
+
+static int
+metadata_copy_concat(rgc_u8 *dst, const rgc_u8 *table, rgc_u32 table_size,
+                     const rgc_u8 *strings, rgc_u32 strings_size,
+                     const rgc_u8 *blob, rgc_u32 blob_size)
+{
+	size_t off = 0;
+	if (table_size) {
+		memcpy(dst + off, table, table_size);
+		off += table_size;
+	}
+	if (strings_size) {
+		memcpy(dst + off, strings, strings_size);
+		off += strings_size;
+	}
+	if (blob_size) {
+		memcpy(dst + off, blob, blob_size);
+		off += blob_size;
+	}
+	return RGC_OK;
+}
+
+static void
+metadata_scatter(rgc_u8 *table, rgc_u32 table_size,
+                 rgc_u8 *strings, rgc_u32 strings_size,
+                 rgc_u8 *blob, rgc_u32 blob_size,
+                 const rgc_u8 *src)
+{
+	size_t off = 0;
+	if (table_size) {
+		memcpy(table, src + off, table_size);
+		off += table_size;
+	}
+	if (strings_size) {
+		memcpy(strings, src + off, strings_size);
+		off += strings_size;
+	}
+	if (blob_size) {
+		memcpy(blob, src + off, blob_size);
+		off += blob_size;
+	}
+}
+
+int rgc_encrypt_metadata(const rgc_u8 metadata_key[RGC_KEY_SIZE],
+                         rgc_u64 build_id,
+                         rgc_u8 *table, rgc_u32 table_size,
+                         rgc_u8 *strings, rgc_u32 strings_size,
+                         rgc_u8 *blob, rgc_u32 blob_size,
+                         rgc_u8 tag[RGC_TAG_SIZE])
+{
+	rgc_u8 nonce[RGC_NONCE_SIZE];
+	rgc_u8 aad[RGC_METADATA_AAD_SIZE];
+	rgc_u8 *tmp;
+	rgc_u8 *out;
+	size_t total;
+	int rc;
+
+	if (!metadata_key || !tag ||
+	    (!table && table_size) || (!strings && strings_size) ||
+	    (!blob && blob_size))
+		return RGC_E_ARG;
+
+	total = (size_t)table_size + strings_size + blob_size;
+	if (!total) {
+		memset(tag, 0, RGC_TAG_SIZE);
+		return RGC_OK;
+	}
+
+	tmp = (rgc_u8 *)malloc(total);
+	out = (rgc_u8 *)malloc(total);
+	if (!tmp || !out) {
+		free(tmp);
+		free(out);
+		return RGC_E_NOMEM;
+	}
+	metadata_copy_concat(tmp, table, table_size, strings, strings_size, blob, blob_size);
+	rgc_metadata_nonce(build_id, nonce);
+	rgc_metadata_aad(build_id, table_size, strings_size, blob_size, aad);
+	rc = rgc_aead_seal(metadata_key, nonce, aad, sizeof(aad),
+	                   tmp, total, out, tag);
+	if (rc == RGC_OK)
+		metadata_scatter(table, table_size, strings, strings_size,
+		                 blob, blob_size, out);
+	rgc_wipe(tmp, total);
+	rgc_wipe(out, total);
+	free(tmp);
+	free(out);
+	return rc;
+}
+
+int rgc_decrypt_metadata(const rgc_u8 metadata_key[RGC_KEY_SIZE],
+                         rgc_u64 build_id,
+                         rgc_u8 *table, rgc_u32 table_size,
+                         rgc_u8 *strings, rgc_u32 strings_size,
+                         rgc_u8 *blob, rgc_u32 blob_size,
+                         const rgc_u8 tag[RGC_TAG_SIZE])
+{
+	rgc_u8 nonce[RGC_NONCE_SIZE];
+	rgc_u8 aad[RGC_METADATA_AAD_SIZE];
+	rgc_u8 *tmp;
+	rgc_u8 *out;
+	size_t total;
+	int rc;
+
+	if (!metadata_key || !tag ||
+	    (!table && table_size) || (!strings && strings_size) ||
+	    (!blob && blob_size))
+		return RGC_E_ARG;
+
+	total = (size_t)table_size + strings_size + blob_size;
+	if (!total) {
+		rgc_u8 zero[RGC_TAG_SIZE] = {0};
+		return memcmp(tag, zero, RGC_TAG_SIZE) == 0 ? RGC_OK : RGC_E_TAG;
+	}
+
+	tmp = (rgc_u8 *)malloc(total);
+	out = (rgc_u8 *)malloc(total);
+	if (!tmp || !out) {
+		free(tmp);
+		free(out);
+		return RGC_E_NOMEM;
+	}
+	metadata_copy_concat(tmp, table, table_size, strings, strings_size, blob, blob_size);
+	rgc_metadata_nonce(build_id, nonce);
+	rgc_metadata_aad(build_id, table_size, strings_size, blob_size, aad);
+	rc = rgc_aead_open(metadata_key, nonce, aad, sizeof(aad),
+	                   tmp, total, tag, out);
+	if (rc == RGC_OK)
+		metadata_scatter(table, table_size, strings, strings_size,
+		                 blob, blob_size, out);
+	rgc_wipe(tmp, total);
+	rgc_wipe(out, total);
+	free(tmp);
+	free(out);
+	return rc;
+}
+
+/* ------------------------------------------------------------------ */
 /* Deterministic RNG / shuffle                                        */
 /* ------------------------------------------------------------------ */
 
@@ -927,6 +1095,35 @@ int rgc_selftest(void)
 		      "decrypt string heap");
 		for (size_t i = 0; i < sizeof(sh); i++)
 			CHECK(sh[i] == (rgc_u8)(i + 3), "string heap content");
+	}
+
+	/* --- metadata streams --- */
+	{
+		rgc_u8 mkey[RGC_KEY_SIZE];
+		rgc_u8 table[32], strings[48], blob[24];
+		rgc_u8 table2[32], strings2[48], blob2[24];
+		for (size_t i = 0; i < sizeof(table); i++) table[i] = (rgc_u8)(i + 1);
+		for (size_t i = 0; i < sizeof(strings); i++) strings[i] = (rgc_u8)(i * 3 + 7);
+		for (size_t i = 0; i < sizeof(blob); i++) blob[i] = (rgc_u8)(i * 5 + 9);
+		memcpy(table2, table, sizeof(table));
+		memcpy(strings2, strings, sizeof(strings));
+		memcpy(blob2, blob, sizeof(blob));
+		CHECK(rgc_derive_metadata_key(master, (const rgc_u8 *)"0123456789abcdef",
+		                              mkey) == RGC_OK, "derive metadata key");
+		CHECK(rgc_encrypt_metadata(mkey, 1234, table, sizeof(table),
+		                           strings, sizeof(strings), blob, sizeof(blob),
+		                           tag) == RGC_OK, "encrypt metadata");
+		CHECK(rgc_decrypt_metadata(mkey, 1234, table, sizeof(table),
+		                           strings, sizeof(strings), blob, sizeof(blob),
+		                           tag) == RGC_OK, "decrypt metadata");
+		CHECK(memcmp(table, table2, sizeof(table)) == 0, "metadata table content");
+		CHECK(memcmp(strings, strings2, sizeof(strings)) == 0, "metadata strings content");
+		CHECK(memcmp(blob, blob2, sizeof(blob)) == 0, "metadata blob content");
+		table[0] ^= 1;
+		CHECK(rgc_decrypt_metadata(mkey, 1234, table, sizeof(table),
+		                           strings, sizeof(strings), blob, sizeof(blob),
+		                           tag) == RGC_E_TAG, "metadata rejects tamper");
+		rgc_wipe(mkey, sizeof(mkey));
 	}
 
 	/* --- shuffle --- */

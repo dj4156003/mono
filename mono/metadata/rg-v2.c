@@ -242,6 +242,179 @@ rg_v2_lookup_locked(RGCImage *rgc, guint32 offset)
 }
 
 gboolean
+rg_v2_prepare_metadata(MonoImage *image, guint32 metadata_size,
+                       const guint8 *rgc_data, guint32 rgc_size,
+                       const guint8 *rgt_data, guint32 rgt_size,
+                       guint8 **new_rgc)
+{
+	RGCManifest manifest;
+	guint8 master[RGC_KEY_SIZE];
+	guint8 metadata_key[RGC_KEY_SIZE];
+	guint8 *copy;
+	guint8 *table;
+	guint8 *strings;
+	guint8 *blob;
+	const guint8 *orig;
+	guint32 table_off, strings_off, blob_off, rgc_off;
+	guint32 us_off = 0, guid_off = 0, pdb_off = 0;
+	gboolean has_us = FALSE, has_guid = FALSE, has_pdb = FALSE;
+	int rc;
+
+	if (!image || !image->raw_metadata || !rgc_data || !rgc_size ||
+	    !rgt_data || rgt_size < RGC_TAG_SIZE || !new_rgc)
+		return FALSE;
+	if (image->rgc_metadata_plain) {
+		/* Already prepared; callers only need the #RGC pointer. */
+		*new_rgc = (guint8 *)rgc_data;
+		return TRUE;
+	}
+	if (metadata_size == 0)
+		return FALSE;
+
+	rc = rgc_manifest_parse(rgc_data, rgc_size, &manifest);
+	if (rc != RGC_OK) {
+		g_warning("rgdll: invalid #RGC manifest for metadata in %s: %s",
+		          image->name ? image->name : "?", rgc_strerror(rc));
+		return FALSE;
+	}
+	const rgc_u8 *sign_pub = rgc_sign_pub(manifest.sign_key_id);
+	if (!sign_pub) {
+		g_warning("rgdll: unknown signing key generation %" G_GUINT64_FORMAT
+		          " for metadata in %s", manifest.sign_key_id,
+		          image->name ? image->name : "?");
+		return FALSE;
+	}
+	rc = rgc_manifest_verify(&manifest, sign_pub);
+	if (rc != RGC_OK) {
+		g_warning("rgdll: RGC_E_SIG #RGC signature verification failed for metadata in %s",
+		          image->name ? image->name : "?");
+		return FALSE;
+	}
+	if (!(manifest.flags & RGC_FLAG_METADATA)) {
+		g_warning("rgdll: #RGT present but #RGC metadata flag is missing in %s",
+		          image->name ? image->name : "?");
+		return FALSE;
+	}
+	if (manifest.wrap_alg != RGC_WRAP_APPKEY ||
+	    manifest.key_blob_len != RGC_KEYBLOB_SIZE) {
+		g_warning("rgdll: RGC_E_KEY unsupported metadata key wrap in %s",
+		          image->name ? image->name : "?");
+		return FALSE;
+	}
+	rc = rgc_unwrap_master(manifest.key_blob, manifest.build_id,
+	                       manifest.key_id, master);
+	if (rc != RGC_OK) {
+		rgc_wipe(master, sizeof(master));
+		g_warning("rgdll: RGC_E_KEY failed to unwrap metadata master in %s",
+		          image->name ? image->name : "?");
+		return FALSE;
+	}
+	rc = rgc_derive_metadata_key(master, manifest.salt, metadata_key);
+	rgc_wipe(master, sizeof(master));
+	if (rc != RGC_OK) {
+		g_warning("rgdll: RGC_E_KEY metadata key derivation failed in %s",
+		          image->name ? image->name : "?");
+		return FALSE;
+	}
+
+	orig = (const guint8 *)image->raw_metadata;
+	table = (guint8 *)image->heap_tables.data;
+	strings = (guint8 *)image->heap_strings.data;
+	blob = (guint8 *)image->heap_blob.data;
+	if (!table || !strings || !blob ||
+	    table < orig || strings < orig || blob < orig) {
+		rgc_wipe(metadata_key, sizeof(metadata_key));
+		return FALSE;
+	}
+	table_off = (guint32)(table - orig);
+	strings_off = (guint32)(strings - orig);
+	blob_off = (guint32)(blob - orig);
+	if (rgc_data < orig) {
+		rgc_wipe(metadata_key, sizeof(metadata_key));
+		return FALSE;
+	}
+	rgc_off = (guint32)(rgc_data - orig);
+	if (image->heap_us.data) {
+		if ((const guint8 *)image->heap_us.data < orig) {
+			rgc_wipe(metadata_key, sizeof(metadata_key));
+			return FALSE;
+		}
+		us_off = (guint32)((const guint8 *)image->heap_us.data - orig);
+		has_us = TRUE;
+	}
+	if (image->heap_guid.data) {
+		if ((const guint8 *)image->heap_guid.data < orig) {
+			rgc_wipe(metadata_key, sizeof(metadata_key));
+			return FALSE;
+		}
+		guid_off = (guint32)((const guint8 *)image->heap_guid.data - orig);
+		has_guid = TRUE;
+	}
+	if (image->heap_pdb.data) {
+		if ((const guint8 *)image->heap_pdb.data < orig) {
+			rgc_wipe(metadata_key, sizeof(metadata_key));
+			return FALSE;
+		}
+		pdb_off = (guint32)((const guint8 *)image->heap_pdb.data - orig);
+		has_pdb = TRUE;
+	}
+	if (table_off > metadata_size || strings_off > metadata_size ||
+	    blob_off > metadata_size || rgc_off > metadata_size ||
+	    (has_us && (us_off > metadata_size ||
+	                image->heap_us.size > metadata_size - us_off)) ||
+	    (has_guid && (guid_off > metadata_size ||
+	                  image->heap_guid.size > metadata_size - guid_off)) ||
+	    (has_pdb && (pdb_off > metadata_size ||
+	                 image->heap_pdb.size > metadata_size - pdb_off)) ||
+	    image->heap_tables.size > metadata_size - table_off ||
+	    image->heap_strings.size > metadata_size - strings_off ||
+	    image->heap_blob.size > metadata_size - blob_off ||
+	    rgc_size > metadata_size - rgc_off) {
+		rgc_wipe(metadata_key, sizeof(metadata_key));
+		return FALSE;
+	}
+
+	copy = (guint8 *)g_malloc(metadata_size);
+	if (!copy) {
+		rgc_wipe(metadata_key, sizeof(metadata_key));
+		return FALSE;
+	}
+	memcpy(copy, orig, metadata_size);
+
+	rc = rgc_decrypt_metadata(metadata_key, manifest.build_id,
+	                          copy + table_off, image->heap_tables.size,
+	                          copy + strings_off, image->heap_strings.size,
+	                          copy + blob_off, image->heap_blob.size,
+	                          rgt_data);
+	rgc_wipe(metadata_key, sizeof(metadata_key));
+	if (rc != RGC_OK) {
+		g_warning("rgdll: RGC_E_TAG metadata authentication failed in %s",
+		          image->name ? image->name : "?");
+		rgc_wipe(copy, metadata_size);
+		g_free(copy);
+		return FALSE;
+	}
+
+	/* All stream pointers currently point into raw_metadata.  Move them to
+	 * the owned plaintext copy before load_tables() consumes them. */
+	image->heap_tables.data = (const char *)(copy + table_off);
+	image->heap_strings.data = (const char *)(copy + strings_off);
+	image->heap_blob.data = (const char *)(copy + blob_off);
+	if (has_us)
+		image->heap_us.data = (const char *)(copy + us_off);
+	if (has_guid)
+		image->heap_guid.data = (const char *)(copy + guid_off);
+	if (has_pdb)
+		image->heap_pdb.data = (const char *)(copy + pdb_off);
+
+	image->rgc_metadata_plain = copy;
+	image->rgc_metadata_plain_size = metadata_size;
+	image->raw_metadata = (char *)copy;
+	*new_rgc = copy + rgc_off;
+	return TRUE;
+}
+
+gboolean
 rg_v2_active(MonoImage *image)
 {
 	return image && image->rgc != NULL;

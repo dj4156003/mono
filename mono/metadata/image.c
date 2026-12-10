@@ -25,6 +25,7 @@
 #include "tokentype.h"
 #include "metadata-internals.h"
 #include "rg-v2.h"
+#include "rg/rgcrypto/rgcrypto.h"
 #include "metadata-update.h"
 #include "profiler-private.h"
 #include "loader.h"
@@ -507,6 +508,9 @@ load_metadata_ptrs (MonoImage *image, MonoCLIImageInfo *iinfo)
 	guint32 rgCMDataSize = 0;
 	char* rgcData = NULL;
 	guint32 rgcDataSize = 0;
+	const guint8 *rgtData = NULL;
+	guint32 rgtDataSize = 0;
+	gboolean hasRgtStream = FALSE;
 	
 	offset = mono_cli_rva_image_map (image, iinfo->cli_cli_header.ch_metadata.rva);
 	if (offset == INVALID_ADDRESS)
@@ -605,7 +609,18 @@ load_metadata_ptrs (MonoImage *image, MonoCLIImageInfo *iinfo)
 				rgcData = image->raw_metadata + rgcOffset;
 			else
 				rgcDataSize = 0;
-			ptr += 8 + 4;
+			ptr += 8 + strlen(ptr + 8) + 1;
+		}
+		else if (strncmp(ptr + 8, "#RGT", 4) == 0) {
+			guint32 rgtOffset = read32(ptr);
+			rgtDataSize = read32(ptr + 4);
+			hasRgtStream = TRUE;
+			if (rgtDataSize == RGC_TAG_SIZE &&
+			    rgtOffset <= metadata_size && rgtDataSize <= metadata_size - rgtOffset)
+				rgtData = (const guint8 *)image->raw_metadata + rgtOffset;
+			else
+				rgtDataSize = 0;
+			ptr += 8 + strlen(ptr + 8) + 1;
 		}
 		//Modified by zx end
 		else {
@@ -629,6 +644,44 @@ load_metadata_ptrs (MonoImage *image, MonoCLIImageInfo *iinfo)
 	}
 	// Modified by zx end
 
+	// RDL v2: decrypt encrypted metadata table/string/blob streams before the
+	// table parser consumes them.  This must run before the string-heap trim
+	// below because the AEAD AAD binds the original stream sizes.
+	if (rgcData && !hasRgtStream) {
+		RGCManifest m;
+		const rgc_u8 *pub;
+		if (rgc_manifest_parse(rgcData, rgcDataSize, &m) != RGC_OK) {
+			g_warning("rgdll: invalid #RGC manifest in %s",
+			          image->name ? image->name : "?");
+			return FALSE;
+		}
+		pub = rgc_sign_pub(m.sign_key_id);
+		if (!pub || rgc_manifest_verify(&m, pub) != RGC_OK) {
+			g_warning("rgdll: #RGC signature verification failed in %s",
+			          image->name ? image->name : "?");
+			return FALSE;
+		}
+		if (m.flags & RGC_FLAG_METADATA) {
+			g_warning("rgdll: metadata is marked encrypted but #RGT is missing in %s",
+			          image->name ? image->name : "?");
+			return FALSE;
+		}
+	}
+
+	if (hasRgtStream) {
+		guint8 *newRgc = NULL;
+		if (rgtDataSize != RGC_TAG_SIZE || !rgtData ||
+		    !rgcData || rgcDataSize == 0) {
+			g_warning("rgdll: malformed or incomplete metadata bootstrap in %s",
+			          image->name ? image->name : "?");
+			return FALSE;
+		}
+		if (!rg_v2_prepare_metadata(image, metadata_size, (const guint8 *)rgcData,
+		                            rgcDataSize, rgtData, rgtDataSize, &newRgc))
+			return FALSE;
+		rgcData = (char *)newRgc;
+	}
+
 	{
 		/* Compute the precise size of the string heap by walking back over the trailing nul padding.
 		 *
@@ -644,7 +697,8 @@ load_metadata_ptrs (MonoImage *image, MonoCLIImageInfo *iinfo)
 		image->heap_strings.size -= pad;
 	}
 
-	i = ((MonoImageLoader*)image->loader)->load_tables (image);
+	// Metadata is now plaintext; load the table representation exactly once.
+	i = load_tables (image);
 
 	// Modified by zx start: RDL v2 crypto manifest
 	if (image->rg_version >= 2 && (!rgcData || rgcDataSize == 0)) {
@@ -659,12 +713,7 @@ load_metadata_ptrs (MonoImage *image, MonoCLIImageInfo *iinfo)
 	}
 	if (i && rgcData && rgcDataSize > 0) {
 		/* rg_v2_init derives the per-assembly body key from the ASSEMBLY
-		 * table name.  load_tables() used to run after this block, so the
-		 * table bases were still NULL here and rg_v2_asm_name() fell back to
-		 * image->name ("data-0x...").  Every rdl then got the wrong asm key;
-		 * AOT-missed methods failed with RGC_E_TAG.  Load the tables first. */
-		if (!load_tables (image))
-			return FALSE;
+		 * table name, which is available now that load_tables() has run. */
 		if (!rg_v2_init (image, (const guint8 *)rgcData, rgcDataSize))
 			return FALSE;
 	} else if (!i && rgcData) {
@@ -768,14 +817,9 @@ load_tables (MonoImage *image)
 gboolean
 mono_image_load_metadata (MonoImage *image, MonoCLIImageInfo *iinfo)
 {
-	if (!load_metadata_ptrs (image, iinfo))
-		return FALSE;
-
-	/* rdl images already loaded the tables before rg_v2_init. */
-	if (image->tables_base)
-		return TRUE;
-
-	return load_tables (image);
+	/* load_metadata_ptrs() decrypts metadata, then loads the tables exactly
+	 * once.  There is no need for a second load or a tables_base guard here. */
+	return load_metadata_ptrs (image, iinfo);
 }
 
 void
@@ -3076,6 +3120,16 @@ mono_image_close_except_pools (MonoImage *image)
 			g_free (image->references);
 			image->references = NULL;
 		}
+	}
+
+	/* RDL v2: free the owned plaintext metadata only after all metadata users
+	 * have finished (method/class cleanup above). */
+	if (image->rgc_metadata_plain) {
+		rgc_wipe (image->rgc_metadata_plain, image->rgc_metadata_plain_size);
+		g_free (image->rgc_metadata_plain);
+		image->rgc_metadata_plain = NULL;
+		image->rgc_metadata_plain_size = 0;
+		image->raw_metadata = NULL;
 	}
 
 	/* a MonoDynamicImage doesn't have any storage */

@@ -423,6 +423,11 @@ struct _MonoImage {
 	MonoMemPool         *mempool; /*protected by the image lock*/
 
 	char                *raw_metadata;
+
+	/* RDL v2: owned copy of metadata after decrypting encrypted table/string/blob
+	 * streams; raw_metadata points into this buffer when non-NULL. */
+	guint8              *rgc_metadata_plain;
+	guint32              rgc_metadata_plain_size;
 			    
 	MonoStreamHeader     heap_strings;
 	MonoStreamHeader     heap_us;

@@ -25,6 +25,16 @@ typedef struct _RGCImage RGCImage;
  * the #RGC stream inside image->raw_data. */
 gboolean rg_v2_init(MonoImage *image, const guint8 *rgc, guint32 rgc_size);
 
+/* RDL v2: decrypt metadata streams before load_tables.  #RGC and #RGT are
+ * clear; the key comes from #RGC.keyBlob, so no assembly name is needed.
+ * The function copies the metadata into an owned buffer, decrypts #~/#-,
+ * #Strings and #Blob, and returns the #RGC pointer inside that copy.
+ * Returns FALSE on auth/format failure; the image must then be rejected. */
+gboolean rg_v2_prepare_metadata(MonoImage *image, guint32 metadata_size,
+                                const guint8 *rgc, guint32 rgc_size,
+                                const guint8 *rgt, guint32 rgt_size,
+                                guint8 **new_rgc);
+
 /* TRUE when this image carries a v2 manifest (set by rg_v2_init). */
 gboolean rg_v2_active(MonoImage *image);
 
