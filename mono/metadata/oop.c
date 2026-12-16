@@ -317,6 +317,7 @@ oop_jit_info_table_find(
         return NULL;
 
     int num_chunks = read_dword(OFFSET_MEMBER(MonoJitInfoTable, tablePtr, num_chunks));
+    guint32 max_code_size = (guint32)read_dword(OFFSET_MEMBER(MonoJitInfoTable, tablePtr, max_code_size));
 
     // Get the chunk array
     chunkListPtr = (const MonoJitInfoTableChunk**)OFFSET_MEMBER(MonoJitInfoTable, tablePtr, chunks);
@@ -356,11 +357,16 @@ oop_jit_info_table_find(
                 return chunk.data[pos-1];
             }
 
-            /* If we find a non-tombstone element which is already
-            beyond what we're looking for, we have to end the
-            search. */
-            if ((gint8*)addr < (gint8*)ji.code_start)
-                return NULL;
+            /* Bound the scan by end address: a covering entry has
+               code_start <= addr and code_size <= max_code_size, hence
+               end <= addr + max_code_size. */
+            if ((gint8*)addr < (gint8*)ji.code_start) {
+                if (max_code_size != 0 &&
+                        (guint64)(gsize)ji.code_start + (guint64)ji.code_size >
+                        (guint64)(gsize)addr + (guint64)max_code_size)
+                    return NULL;
+                continue;
+            }
         }
 
         ++chunk_pos;

@@ -88,6 +88,7 @@ struct _MonoJitInfoTable
 	MonoDomain	       *domain;
 	int			num_chunks;
 	int			num_valid;
+	guint32			max_code_size;
 	MonoJitInfoTableChunk  *chunks [MONO_ZERO_LEN_ARRAY];
 };
 

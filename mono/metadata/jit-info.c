@@ -84,6 +84,7 @@ mono_jit_info_table_new (MonoDomain *domain)
 	table->num_chunks = 1;
 	table->chunks [0] = jit_info_table_new_chunk ();
 	table->num_valid = 0;
+	table->max_code_size = 0;
 
 	return table;
 }
@@ -219,6 +220,8 @@ jit_info_table_find (MonoJitInfoTable *table, MonoThreadHazardPointers *hp, gint
 {
 	MonoJitInfo *ji;
 	int chunk_pos, pos;
+	guint32 max_size = 0;
+	gboolean max_loaded = FALSE;
 
 	chunk_pos = jit_info_table_index (table, (gint8*)addr);
 	g_assert (chunk_pos < table->num_chunks);
@@ -248,11 +251,24 @@ jit_info_table_find (MonoJitInfoTable *table, MonoThreadHazardPointers *hp, gint
 				return ji;
 			}
 
-			/* If we find a non-tombstone element which is already
-			   beyond what we're looking for, we have to end the
-			   search. */
-			if ((gint8*)addr < (gint8*)ji->code_start)
-				goto not_found;
+			/* Entries are sorted by end address.  A covering entry must have
+			   code_start <= addr and code_size <= table->max_code_size, so
+			   its end is <= addr + max_code_size.  Once the current entry's
+			   end exceeds that, no later entry can cover addr.  max_code_size
+			   is monotonic and is published with a barrier before entries, so
+			   a snapshot taken on the first shadow entry is enough for all
+			   entries that were present when the lookup started. */
+			if ((gint8*)addr < (gint8*)ji->code_start) {
+				if (!max_loaded) {
+					max_size = (guint32)mono_atomic_load_i32 ((volatile gint32 *)&table->max_code_size);
+					max_loaded = TRUE;
+				}
+				if (max_size != 0 &&
+						(guint64)(gsize)ji->code_start + (guint64)ji->code_size >
+						(guint64)(gsize)addr + (guint64)max_size)
+					goto not_found;
+				continue;
+			}
 		}
 
 		++chunk_pos;
@@ -431,6 +447,7 @@ jit_info_table_realloc (MonoJitInfoTable *old)
 	result->domain = old->domain;
 	result->num_chunks = num_chunks;
 	result->num_valid = old->num_valid;
+	result->max_code_size = old->max_code_size;
 
 	for (i = 0; i < num_chunks; ++i)
 		result->chunks [i] = jit_info_table_new_chunk ();
@@ -504,6 +521,7 @@ jit_info_table_copy_and_split_chunk (MonoJitInfoTable *table, MonoJitInfoTableCh
 	new_table->domain = table->domain;
 	new_table->num_chunks = table->num_chunks + 1;
 	new_table->num_valid = table->num_valid;
+	new_table->max_code_size = table->max_code_size;
 
 	j = 0;
 	for (i = 0; i < table->num_chunks; ++i) {
@@ -553,6 +571,7 @@ jit_info_table_copy_and_purify_chunk (MonoJitInfoTable *table, MonoJitInfoTableC
 	new_table->domain = table->domain;
 	new_table->num_chunks = table->num_chunks;
 	new_table->num_valid = table->num_valid;
+	new_table->max_code_size = table->max_code_size;
 
 	j = 0;
 	for (i = 0; i < table->num_chunks; ++i) {
@@ -637,6 +656,12 @@ jit_info_table_add (MonoDomain *domain, MonoJitInfoTable *volatile *table_ptr, M
 	table = *table_ptr;
 
  restart:
+	/* Track the maximum code size ever inserted into this table.
+	   Must be published before the entry becomes visible. */
+	if (ji->code_size > table->max_code_size) {
+		mono_atomic_store_i32 ((volatile gint32 *)&table->max_code_size, (gint32)ji->code_size);
+		mono_memory_write_barrier ();
+	}
 	chunk_pos = jit_info_table_index (table, (gint8*)ji->code_start + ji->code_size);
 	g_assert (chunk_pos < table->num_chunks);
 	chunk = table->chunks [chunk_pos];
