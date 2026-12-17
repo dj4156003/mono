@@ -175,12 +175,12 @@ rg_v2_entry_free(RGBodyEntry *e)
 }
 
 static void
-rg_v2_evict_locked(RGCImage *rgc)
+rg_v2_evict_locked(RGCImage *rgc, RGBodyEntry *keep)
 {
 	RGBodyEntry *e = rgc->tail;
 	while (rgc->body_count > RG_V2_LRU_LIMIT && e) {
 		RGBodyEntry *prev = e->prev;
-		if (e->refcount == 0) {
+		if (e != keep && e->refcount == 0) {
 			g_hash_table_remove(rgc->bodies, GUINT_TO_POINTER(e->offset));
 			rg_v2_entry_unlink(rgc, e);
 			rgc->body_count--;
@@ -230,7 +230,6 @@ rg_v2_decrypt_locked(RGCImage *rgc, const RGCMethodDesc *desc, gboolean *ok)
 	rg_v2_entry_link_head(rgc, e);
 	rgc->body_count++;
 	g_hash_table_insert(rgc->bodies, GUINT_TO_POINTER(e->offset), e);
-	rg_v2_evict_locked(rgc);
 	*ok = TRUE;
 	return e;
 }
@@ -312,6 +311,7 @@ rg_v2_prepare_metadata(MonoImage *image, guint32 metadata_size,
 	rc = rgc_derive_metadata_key(master, manifest.salt, metadata_key);
 	rgc_wipe(master, sizeof(master));
 	if (rc != RGC_OK) {
+		rgc_wipe(metadata_key, sizeof(metadata_key));
 		g_warning("rgdll: RGC_E_KEY metadata key derivation failed in %s",
 		          image->name ? image->name : "?");
 		return FALSE;
@@ -383,6 +383,8 @@ rg_v2_prepare_metadata(MonoImage *image, guint32 metadata_size,
 
 	if (memcmp(manifest.metadata_tag, rgt_data, RGC_TAG_SIZE) != 0) {
 		rgc_wipe(metadata_key, sizeof(metadata_key));
+		rgc_wipe(copy, metadata_size);
+		g_free(copy);
 		g_warning("rgdll: #RGT tag does not match signed #RGC tag in %s",
 		          image->name ? image->name : "?");
 		return FALSE;
@@ -609,6 +611,12 @@ rg_v2_peek_body(MonoImage *image, guint32 body_offset,
 	}
 	*plain = e->plain;
 	*size = e->size;
+	/* Keep the just-returned body alive even when the cache is full of
+	 * entries currently referenced by MethodHeaders.  The previous code ran
+	 * the LRU eviction inside rg_v2_decrypt_locked(), before the caller
+	 * observed the entry; when every older entry was pinned, the new entry
+	 * was evicted and the caller received a dangling pointer. */
+	rg_v2_evict_locked(rgc, e);
 	mono_os_mutex_unlock(&rgc->lock);
 	return TRUE;
 }
@@ -632,6 +640,7 @@ rg_v2_acquire_body(MonoImage *image, guint32 body_offset,
 	if (e) {
 		e->refcount++;
 		rg_v2_entry_touch(rgc, e);
+		rg_v2_evict_locked(rgc, e);
 	} else {
 		gboolean ok = FALSE;
 		if (rgc_manifest_find_method(&rgc->manifest, body_offset, &desc, NULL) != 1 ||
@@ -645,6 +654,7 @@ rg_v2_acquire_body(MonoImage *image, guint32 body_offset,
 			return FALSE;
 		}
 		e->refcount = 1;
+		rg_v2_evict_locked(rgc, e);
 	}
 	*plain = e->plain;
 	*size = e->size;
@@ -668,7 +678,7 @@ rg_v2_release_body(gpointer cookie)
 	if (e->owner == rgc && e->refcount > 0) {
 		e->refcount--;
 		rg_v2_entry_touch(rgc, e);
-		rg_v2_evict_locked(rgc);
+		rg_v2_evict_locked(rgc, NULL);
 	}
 	mono_os_mutex_unlock(&rgc->lock);
 }
